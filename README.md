@@ -168,6 +168,19 @@ credentials through the standard SDK environment/role configuration. Download
 URLs expire after 60 seconds. Local browser-only mode does not store document
 files.
 
+## GitHub Pages
+
+The repository includes a GitHub Actions workflow that builds and deploys the
+frontend in local mode when changes are pushed to `main`. Once the workflow
+completes, the site is available at
+<https://dzikrikhairizal02.github.io/e-Permit/>.
+
+GitHub Pages hosts static files only; it does not run the FastAPI backend or
+MongoDB. The published demo stores its data in each visitor's browser and does
+not share data with other users. Do not enter real operational or sensitive
+information. To use backend mode, host the API and MongoDB separately and build
+the frontend with the deployed API URL.
+
 ## Tests
 
 Run backend tests from the `backend/` directory with its virtual environment
