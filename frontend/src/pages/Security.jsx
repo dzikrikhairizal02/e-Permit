@@ -1,7 +1,7 @@
-import { useState, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { format } from "date-fns";
-import { Search, LogIn, LogOut, ShieldCheck } from "lucide-react";
+import { Search, LogIn, LogOut, ShieldCheck, Camera, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@
 import { useAuth } from "@/context/AuthContext";
 import {
   findPermitByRegOrGatePass, getVendorById, getWorkerById, getGateLogs,
-  checkInWorker, checkOutWorker,
+  getPermitById, checkInWorker, checkOutWorker,
 } from "@/lib/storage";
 import { CATEGORY_LABELS } from "@/lib/permitConfig";
 
@@ -19,33 +19,102 @@ export default function Security() {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState(null);
   const [notFound, setNotFound] = useState(false);
-  const [, forceUpdate] = useState(0);
-  const refresh = () => forceUpdate((n) => n + 1);
+  const [, setRevision] = useState(0);
+  const [scanning, setScanning] = useState(false);
+  const videoRef = useRef(null);
+  const refresh = () => setRevision((n) => n + 1);
 
-  const gateLogs = useMemo(() => getGateLogs(), [result, query]);
+  const gateLogs = getGateLogs();
   const onSite = gateLogs.filter((g) => g.checkInAt && !g.checkOutAt);
+  const currentTime = format(new Date(), "HH:mm");
+  const checkInAllowed = result?.workDate === format(new Date(), "yyyy-MM-dd")
+    && currentTime >= result?.startTime
+    && currentTime <= result?.endTime;
 
-  const handleSearch = (e) => {
-    e.preventDefault();
-    const permit = findPermitByRegOrGatePass(query);
+  const displayPermit = (value) => {
+    const permit = findPermitByRegOrGatePass(value);
     if (!permit || permit.status !== "approved") {
       setResult(null);
       setNotFound(true);
-      return;
+      return false;
     }
     setNotFound(false);
     setResult(permit);
+    return true;
   };
+  const handleSearch = (e) => {
+    e.preventDefault();
+    displayPermit(query);
+  };
+
+  useEffect(() => {
+    if (!scanning) return undefined;
+    let active = true;
+    let stream;
+    let timeout;
+    const startScan = async () => {
+      if (typeof window.BarcodeDetector !== "function") {
+        toast.error("Pemindaian QR tidak didukung browser ini. Gunakan pemindai QR sebagai input keyboard.");
+        setScanning(false);
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        if (!active) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+        const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+        const detect = async () => {
+          if (!active) return;
+          try {
+            const codes = await detector.detect(videoRef.current);
+            if (codes.length) {
+              const value = codes[0].rawValue;
+              setQuery(value);
+              displayPermit(value);
+              setScanning(false);
+              return;
+            }
+            timeout = window.setTimeout(detect, 400);
+          } catch {
+            toast.error("QR tidak dapat dibaca. Coba pindai kembali atau masukkan nomor izin.");
+            setScanning(false);
+          }
+        };
+        detect();
+      } catch {
+        toast.error("Kamera tidak dapat diakses. Periksa izin kamera atau gunakan input nomor izin.");
+        setScanning(false);
+      }
+    };
+    startScan();
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      stream?.getTracks().forEach((track) => track.stop());
+    };
+  }, [scanning]);
 
   const logFor = (permitId, workerId) => getGateLogs().find((g) => g.permitId === permitId && g.workerId === workerId);
 
   const handleCheckIn = (workerId) => {
-    checkInWorker(result.id, workerId, user.name);
+    const outcome = checkInWorker(result.id, workerId, user.name);
+    if (!outcome.ok) {
+      toast.error(outcome.error);
+      return;
+    }
     toast.success("Check-in berhasil dicatat.");
     refresh();
   };
   const handleCheckOut = (workerId) => {
-    checkOutWorker(result.id, workerId, user.name);
+    const outcome = checkOutWorker(result.id, workerId, user.name);
+    if (!outcome.ok) {
+      toast.error(outcome.error);
+      return;
+    }
     toast.success("Check-out berhasil dicatat.");
     refresh();
   };
@@ -61,7 +130,17 @@ export default function Security() {
               <Input className="pl-9" placeholder="Contoh: GP-0001 atau PTW/2026/12/0001" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="security-search-input" />
             </div>
             <Button type="submit" data-testid="security-search-button">Cari</Button>
+            <Button type="button" variant="outline" onClick={() => setScanning(true)} data-testid="security-scan-button"><Camera className="h-4 w-4" /> Pindai QR</Button>
           </form>
+          {scanning && (
+            <div className="mt-3 space-y-2 rounded-lg border border-slate-200 p-3">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-medium">Arahkan kamera ke QR Gate Pass</p>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setScanning(false)}><X className="h-4 w-4" /> Tutup</Button>
+              </div>
+              <video ref={videoRef} className="max-h-64 w-full rounded-md bg-black object-contain" muted playsInline />
+            </div>
+          )}
           {notFound && <p className="mt-3 text-sm text-red-600" data-testid="security-not-found">Nomor izin/gate pass tidak ditemukan atau belum disetujui.</p>}
 
           {result && (
@@ -73,6 +152,7 @@ export default function Security() {
                 </div>
                 <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">Disetujui</Badge>
               </div>
+              {!checkInAllowed && <p className="text-xs text-amber-700">Check-in hanya tersedia pada tanggal dan jam kerja yang tercantum di izin.</p>}
               <Table>
                 <TableHeader>
                   <TableRow><TableHead>Pekerja</TableHead><TableHead>Check-In</TableHead><TableHead>Check-Out</TableHead><TableHead className="text-right">Aksi</TableHead></TableRow>
@@ -88,7 +168,7 @@ export default function Security() {
                         <TableCell>{log?.checkOutAt ? format(new Date(log.checkOutAt), "HH:mm") : "-"}</TableCell>
                         <TableCell className="text-right">
                           {!log?.checkInAt && (
-                            <Button size="sm" onClick={() => handleCheckIn(wid)} data-testid={`security-checkin-button-${wid}`}>
+                            <Button size="sm" disabled={!checkInAllowed} onClick={() => handleCheckIn(wid)} data-testid={`security-checkin-button-${wid}`}>
                               <LogIn className="h-3.5 w-3.5" /> Check-In
                             </Button>
                           )}
@@ -127,7 +207,7 @@ export default function Security() {
                   <TableRow key={g.id}>
                     <TableCell className="font-medium">{worker?.name}</TableCell>
                     <TableCell>{vendor?.name}</TableCell>
-                    <TableCell className="font-mono text-xs">{g.permitId}</TableCell>
+                    <TableCell className="font-mono text-xs">{getPermitById(g.permitId)?.gatePassId || "-"}</TableCell>
                     <TableCell>{format(new Date(g.checkInAt), "dd MMM yyyy, HH:mm")}</TableCell>
                   </TableRow>
                 );

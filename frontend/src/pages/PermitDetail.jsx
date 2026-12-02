@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/context/AuthContext";
-import { getPermitById, getVendorById, getWorkerById, approvePermitStage, rejectPermitStage } from "@/lib/storage";
+import { getPermitById, getVendorById, getWorkerById, approvePermitStage, rejectPermitStage, getPermitEligibility } from "@/lib/storage";
 import { CATEGORY_LABELS, STATUS_META, getAPDItemsForCategory } from "@/lib/permitConfig";
 
 export default function PermitDetail() {
@@ -23,17 +23,27 @@ export default function PermitDetail() {
 
   const permit = getPermitById(id);
   if (!permit) return <p className="text-sm text-slate-500">Izin kerja tidak ditemukan.</p>;
+  if (user.role === "vendor_admin" && permit.vendorId !== user.vendorId) return <p className="text-sm text-slate-500">Izin kerja tidak ditemukan.</p>;
+  if (user.role === "security" && permit.status !== "approved") return <p className="text-sm text-slate-500">Izin kerja tidak ditemukan.</p>;
 
   const vendor = getVendorById(permit.vendorId);
   const apdItems = getAPDItemsForCategory(permit.category);
   const refresh = () => forceUpdate((n) => n + 1);
 
-  const canApproveSupervisor = ["supervisor", "hse_admin"].includes(user.role) && permit.status === "pending_supervisor";
+  const canApproveSupervisor = user.role === "supervisor" && permit.status === "pending_supervisor";
   const canApproveHSE = user.role === "hse_admin" && permit.status === "pending_hse";
   const stage = canApproveHSE ? "hse" : canApproveSupervisor ? "supervisor" : null;
 
   const handleApprove = () => {
-    approvePermitStage(id, stage, user.name);
+    const issues = getPermitEligibility(permit.vendorId, permit.workerIds, permit.apd, permit.category, permit);
+    if (issues.length) {
+      toast.error(`Persetujuan diblokir: ${issues[0]}`);
+      return;
+    }
+    if (!approvePermitStage(id, stage, user.name, user.role)) {
+      toast.error("Izin tidak lagi berada pada tahap persetujuan ini atau tidak memenuhi syarat K3.");
+      return;
+    }
     toast.success(stage === "hse" ? "Izin kerja disetujui final. PTW & Gate Pass telah diterbitkan." : "Izin kerja disetujui, menunggu persetujuan Admin HSE.");
     refresh();
   };
@@ -42,7 +52,10 @@ export default function PermitDetail() {
       toast.error("Catatan alasan penolakan wajib diisi.");
       return;
     }
-    rejectPermitStage(id, stage, user.name, rejectNote);
+    if (!rejectPermitStage(id, stage, user.name, user.role, rejectNote)) {
+      toast.error("Izin tidak lagi berada pada tahap yang dapat ditolak.");
+      return;
+    }
     toast.error("Izin kerja ditolak.");
     setRejectOpen(false);
     setRejectNote("");

@@ -22,7 +22,15 @@ const FILTERS = [
 export default function Permits() {
   const { user } = useAuth();
   const [filter, setFilter] = useState("all");
-  const permits = useMemo(() => getPermits().slice().reverse(), []);
+  const permits = useMemo(() => {
+    const allPermits = getPermits();
+    const scoped = user.role === "vendor_admin"
+      ? allPermits.filter((permit) => permit.vendorId === user.vendorId)
+      : user.role === "security"
+        ? allPermits.filter((permit) => permit.status === "approved")
+        : allPermits;
+    return scoped.slice().reverse();
+  }, [user.role, user.vendorId]);
 
   const canCreate = ["hse_admin", "supervisor", "vendor_admin"].includes(user.role);
 

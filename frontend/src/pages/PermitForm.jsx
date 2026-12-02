@@ -9,13 +9,16 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { useAuth } from "@/context/AuthContext";
-import { getVendors, getWorkersByVendor, addPermit } from "@/lib/storage";
+import { getVendors, getWorkersByVendor, addPermit, getPermitEligibility } from "@/lib/storage";
 import { CATEGORIES, LOCATIONS, getAPDItemsForCategory } from "@/lib/permitConfig";
 
 export default function PermitForm() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const vendors = useMemo(() => getVendors(), []);
+  const vendors = useMemo(() => {
+    const allVendors = getVendors();
+    return user.role === "vendor_admin" ? allVendors.filter((vendor) => vendor.id === user.vendorId) : allVendors;
+  }, [user.role, user.vendorId]);
 
   const [vendorId, setVendorId] = useState("");
   const [category, setCategory] = useState("general");
@@ -42,10 +45,19 @@ export default function PermitForm() {
       return;
     }
     const apdFull = Object.fromEntries(apdItems.map((item) => [item.key, !!apd[item.key]]));
+    const eligibilityIssues = getPermitEligibility(vendorId, workerIds, apdFull, category, { workDate, startTime, endTime });
+    if (eligibilityIssues.length) {
+      toast.error(eligibilityIssues[0]);
+      return;
+    }
     const permit = addPermit({
       category, vendorId, workerIds, location, workDate, startTime, endTime, description,
       apd: apdFull, submittedBy: user.name, submittedByRole: user.role,
     });
+    if (!permit) {
+      toast.error("Pengajuan diblokir karena data vendor, pekerja, atau keselamatan tidak memenuhi syarat.");
+      return;
+    }
     toast.success("Izin kerja berhasil diajukan dan menunggu persetujuan Supervisor Area.");
     navigate(`/permits/${permit.id}`);
   };
@@ -69,7 +81,7 @@ export default function PermitForm() {
             <Select value={vendorId} onValueChange={(v) => { setVendorId(v); setWorkerIds([]); }}>
               <SelectTrigger data-testid="permit-form-vendor"><SelectValue placeholder="Pilih vendor" /></SelectTrigger>
               <SelectContent>
-                {vendors.map((v) => <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>)}
+                {vendors.map((v) => <SelectItem key={v.id} value={v.id} disabled={v.status !== "Terverifikasi"}>{v.name}{v.status !== "Terverifikasi" ? " (Ditangguhkan)" : ""}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

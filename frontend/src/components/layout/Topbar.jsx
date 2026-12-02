@@ -1,5 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { Menu, LogOut } from "lucide-react";
+import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/button";
 import { ROLE_LABELS } from "@/lib/permitConfig";
@@ -10,6 +11,7 @@ const TITLES = {
   "/permits": "e-Permit to Work (PTW)",
   "/permits/baru": "Pengajuan Izin Kerja Baru",
   "/security": "Pos Sekuriti - Gate Control",
+  "/audit": "Audit Trail",
   "/settings": "Pengaturan Sistem",
 };
 
@@ -22,8 +24,9 @@ export default function Topbar({ setMobileOpen }) {
     TITLES[location.pathname] ||
     (location.pathname.startsWith("/permits/") ? "Detail Izin Kerja" : "e-Permit to Work & Gate Pass");
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    const result = await logout();
+    if (!result.ok) toast.error(`Sesi lokal dihapus, tetapi server gagal mencabut sesi: ${result.error}`);
     navigate("/login");
   };
 

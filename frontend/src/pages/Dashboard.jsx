@@ -5,6 +5,7 @@ import { id as idLocale } from "date-fns/locale";
 import { Users, FileCheck2, Clock3, AlertTriangle, ArrowUpRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useAuth } from "@/context/AuthContext";
 import { getPermits, getVendors, getWorkers, getGateLogs, certStatus, daysUntil } from "@/lib/storage";
 import { CATEGORY_LABELS, STATUS_META } from "@/lib/permitConfig";
 
@@ -25,11 +26,33 @@ function StatCard({ icon: Icon, label, value, tone, testId }) {
 }
 
 export default function Dashboard() {
+  const { user } = useAuth();
   const todayISO = format(new Date(), "yyyy-MM-dd");
 
   const { permits, vendors, workers, gateLogs } = useMemo(
-    () => ({ permits: getPermits(), vendors: getVendors(), workers: getWorkers(), gateLogs: getGateLogs() }),
-    []
+    () => {
+      const allVendors = getVendors();
+      const visibleVendors = user.role === "vendor_admin"
+        ? allVendors.filter((vendor) => vendor.id === user.vendorId)
+        : allVendors;
+      const visibleVendorIds = new Set(visibleVendors.map((vendor) => vendor.id));
+      const allWorkers = getWorkers();
+      const visibleWorkers = user.role === "vendor_admin"
+        ? allWorkers.filter((worker) => visibleVendorIds.has(worker.vendorId))
+        : allWorkers;
+      const allPermits = getPermits();
+      const visiblePermits = user.role === "vendor_admin"
+        ? allPermits.filter((permit) => visibleVendorIds.has(permit.vendorId))
+        : allPermits;
+      const visiblePermitIds = new Set(visiblePermits.map((permit) => permit.id));
+      return {
+        permits: visiblePermits,
+        vendors: visibleVendors,
+        workers: visibleWorkers,
+        gateLogs: getGateLogs().filter((log) => visiblePermitIds.has(log.permitId)),
+      };
+    },
+    [user.role, user.vendorId]
   );
 
   const onSiteCount = gateLogs.filter((g) => g.checkInAt && !g.checkOutAt).length;
@@ -41,7 +64,7 @@ export default function Dashboard() {
     vendors.forEach((v) => {
       ["bpjsExpiry", "k3CertExpiry"].forEach((field) => {
         const status = certStatus(v[field]);
-        if (status === "expired" || status === "expiring") {
+        if (status === "expired" || status === "expiring" || status === "unknown") {
           items.push({
             name: v.name,
             doc: field === "bpjsExpiry" ? "BPJS Ketenagakerjaan" : "Sertifikat K3 / SIO Perusahaan",
@@ -53,7 +76,7 @@ export default function Dashboard() {
     });
     workers.forEach((w) => {
       const status = certStatus(w.sioExpiry);
-      if (status === "expired" || status === "expiring") {
+      if (status === "expired" || status === "expiring" || status === "unknown") {
         const vendor = vendors.find((v) => v.id === w.vendorId);
         items.push({ name: `${w.name} (${vendor?.name || "-"})`, doc: `Sertifikat ${w.posisi}`, status, days: daysUntil(w.sioExpiry) });
       }
@@ -109,8 +132,8 @@ export default function Dashboard() {
                   <p className="text-sm font-medium text-slate-800">{item.name}</p>
                   <p className="text-xs text-slate-500">{item.doc}</p>
                 </div>
-                <Badge variant="outline" className={item.status === "expired" ? "bg-red-50 text-red-700 border-red-200" : "bg-amber-50 text-amber-700 border-amber-200"}>
-                  {item.status === "expired" ? `Kedaluwarsa ${Math.abs(item.days)} hari lalu` : `${item.days} hari lagi`}
+                <Badge variant="outline" className={item.status === "expired" || item.status === "unknown" ? "bg-red-50 text-red-700 border-red-200" : "bg-amber-50 text-amber-700 border-amber-200"}>
+                  {item.status === "expired" ? `Kedaluwarsa ${Math.abs(item.days)} hari lalu` : item.status === "unknown" ? "Tanggal tidak tercatat" : `${item.days} hari lagi`}
                 </Badge>
               </div>
             ))}

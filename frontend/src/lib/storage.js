@@ -1,6 +1,9 @@
-import { addDays, subDays, differenceInCalendarDays, format } from "date-fns";
+import { addDays, subDays, differenceInCalendarDays, format, isValid, parseISO } from "date-fns";
+import { CATEGORIES, getAPDItemsForCategory } from "./permitConfig";
+import { saveBackendState, STORAGE_MODE } from "./backendApi";
 
 const KEYS = {
+  SITES: "ptw_sites",
   USERS: "ptw_users",
   VENDORS: "ptw_vendors",
   WORKERS: "ptw_workers",
@@ -9,6 +12,7 @@ const KEYS = {
   SETTINGS: "ptw_settings",
   SEEDED: "ptw_seeded_v2",
 };
+const DEFAULT_SITE = { id: "site-cilegon", code: "CLG", name: "Pabrik Cilegon", timezone: "Asia/Jakarta", status: "active" };
 
 const uid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 const isoDate = (d) => format(d, "yyyy-MM-dd");
@@ -22,12 +26,26 @@ function read(key, fallback) {
   }
 }
 function write(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  const storedValue = STORAGE_MODE === "backend" && key === KEYS.USERS
+    ? value.map(({ password, ...user }) => user)
+    : value;
+  localStorage.setItem(key, JSON.stringify(storedValue));
+  if (STORAGE_MODE === "backend") {
+    const snapshot = Object.fromEntries(
+      Object.entries(KEYS)
+        .filter(([name]) => name !== "SEEDED")
+        .map(([name, storageKey]) => [storageKey, read(storageKey, null)])
+    );
+    if (key === KEYS.USERS) snapshot[key] = value;
+    saveBackendState(snapshot);
+  }
 }
 
 export function daysUntil(dateStr) {
-  if (!dateStr) return null;
-  return differenceInCalendarDays(new Date(dateStr), new Date());
+  if (typeof dateStr !== "string" || !dateStr) return null;
+  const date = parseISO(dateStr);
+  if (!isValid(date)) return null;
+  return differenceInCalendarDays(date, new Date());
 }
 export function certStatus(dateStr) {
   const d = daysUntil(dateStr);
@@ -45,14 +63,47 @@ export const DEFAULT_SETTINGS = {
 };
 
 export function initStorage() {
-  if (read(KEYS.SEEDED, false)) return;
+  if (STORAGE_MODE === "backend") return;
+  if (read(KEYS.SEEDED, false)) {
+    const users = getUsers();
+    const vendorAdmin = users.find((user) => user.username === "admin.vendor" && !user.vendorId);
+    if (vendorAdmin) {
+      write(KEYS.USERS, users.map((user) => user.id === vendorAdmin.id ? { ...user, vendorId: "v1" } : user));
+    }
+    const defaultSiteId = getSites()[0]?.id || DEFAULT_SITE.id;
+    const vendors = getVendors();
+    const vendorSite = Object.fromEntries(vendors.map((vendor) => [vendor.id, vendor.siteId || defaultSiteId]));
+    const workers = getWorkers();
+    const workerSite = Object.fromEntries(workers.map((worker) => [worker.id, worker.siteId || vendorSite[worker.vendorId] || defaultSiteId]));
+    const permits = getPermits();
+    const permitSite = Object.fromEntries(permits.map((permit) => [permit.id, permit.siteId || vendorSite[permit.vendorId] || defaultSiteId]));
+    const gateLogs = getGateLogs();
+    const migratedVendors = vendors.map((vendor) => ({ ...vendor, siteId: vendorSite[vendor.id] }));
+    const migratedWorkers = workers.map((worker) => ({ ...worker, siteId: workerSite[worker.id] }));
+    const migratedPermits = permits.map((permit) => ({ ...permit, siteId: permitSite[permit.id] }));
+    const migratedGateLogs = gateLogs.map((log) => ({ ...log, siteId: log.siteId || permitSite[log.permitId] || defaultSiteId }));
+    const migratedUsers = getUsers().map((account) => ({
+      ...account,
+      siteIds: account.role === "hse_admin"
+        ? getSites().map((site) => site.id)
+        : account.role === "vendor_admin"
+          ? [vendorSite[account.vendorId] || defaultSiteId]
+          : account.siteIds?.length ? account.siteIds : [defaultSiteId],
+    }));
+    if (JSON.stringify(migratedVendors) !== JSON.stringify(vendors)) write(KEYS.VENDORS, migratedVendors);
+    if (JSON.stringify(migratedWorkers) !== JSON.stringify(workers)) write(KEYS.WORKERS, migratedWorkers);
+    if (JSON.stringify(migratedPermits) !== JSON.stringify(permits)) write(KEYS.PERMITS, migratedPermits);
+    if (JSON.stringify(migratedGateLogs) !== JSON.stringify(gateLogs)) write(KEYS.GATELOGS, migratedGateLogs);
+    if (JSON.stringify(migratedUsers) !== JSON.stringify(getUsers())) write(KEYS.USERS, migratedUsers);
+    return;
+  }
   const today = new Date();
 
   const users = [
-    { id: "u1", username: "admin.hse", password: "hse123", name: "Ir. Siti Rahma, S.K3", role: "hse_admin", jabatan: "Admin HSE (K3)" },
-    { id: "u2", username: "supervisor.area", password: "spv123", name: "Bambang Setiawan", role: "supervisor", jabatan: "Supervisor Area Produksi" },
-    { id: "u3", username: "admin.vendor", password: "vendor123", name: "Dewi Lestari", role: "vendor_admin", jabatan: "Admin Vendor" },
-    { id: "u4", username: "security.gate", password: "gate123", name: "Joko Prabowo", role: "security", jabatan: "Petugas Sekuriti Gerbang" },
+    { id: "u1", username: "admin.hse", password: "hse123", name: "Ir. Siti Rahma, S.K3", role: "hse_admin", jabatan: "Admin HSE (K3)", siteIds: ["site-cilegon"] },
+    { id: "u2", username: "supervisor.area", password: "spv123", name: "Bambang Setiawan", role: "supervisor", jabatan: "Supervisor Area Produksi", siteIds: ["site-cilegon"] },
+    { id: "u3", username: "admin.vendor", password: "vendor123", name: "Dewi Lestari", role: "vendor_admin", jabatan: "Admin Vendor", vendorId: "v1", siteIds: ["site-cilegon"] },
+    { id: "u4", username: "security.gate", password: "gate123", name: "Joko Prabowo", role: "security", jabatan: "Petugas Sekuriti Gerbang", siteIds: ["site-cilegon"] },
   ];
 
   const vendors = [
@@ -72,6 +123,24 @@ export function initStorage() {
     { id: "w7", vendorId: "v4", name: "Hendra Wijaya", nik: "3201010708990007", posisi: "Teknisi Ketinggian (TKBT 1)", sioNumber: "SIO-TKBT-2021-0567", sioExpiry: isoDate(subDays(today, 10)) },
     { id: "w8", vendorId: "v4", name: "Irfan Maulana", nik: "3201010809990008", posisi: "Scaffolder", sioNumber: "SIO-SCF-2022-0678", sioExpiry: isoDate(addDays(today, 60)) },
   ];
+  const competencyForWorker = {
+    w1: "hot_work",
+    w2: "confined_space",
+    w3: "hot_work",
+    w4: "hot_work",
+    w5: "electrical",
+    w6: "electrical",
+    w7: "height",
+    w8: "height",
+  };
+  workers.forEach((worker) => {
+    worker.inductionExpiry = isoDate(addDays(today, 180));
+    worker.medicalClearanceExpiry = isoDate(addDays(today, 180));
+    const category = competencyForWorker[worker.id];
+    worker.competencies = category ? {
+      [category]: { number: `K3-${category.toUpperCase()}-${worker.id.toUpperCase()}`, expiry: isoDate(addDays(today, 180)) },
+    } : {};
+  });
 
   const baseAPD = { helm_safety: true, sepatu_safety: true, rompi: true, kacamata: true };
   const nowIso = new Date().toISOString();
@@ -146,17 +215,31 @@ export function initStorage() {
   write(KEYS.PERMITS, permits);
   write(KEYS.GATELOGS, gateLogs);
   write(KEYS.SETTINGS, DEFAULT_SETTINGS);
+  write(KEYS.SITES, [DEFAULT_SITE]);
   write(KEYS.SEEDED, true);
 }
 
 // ---- users ----
 export const getUsers = () => read(KEYS.USERS, []);
+export const getSites = () => read(KEYS.SITES, [DEFAULT_SITE]);
+export function saveSites(sites) {
+  write(KEYS.SITES, sites);
+  return sites;
+}
+export function saveUsers(users) {
+  write(KEYS.USERS, users);
+  return users;
+}
 export function authenticateUser(username, password) {
   return getUsers().find((u) => u.username === username && u.password === password) || null;
 }
 export function addUser(user) {
   const users = getUsers();
-  const newUser = { id: uid("u"), ...user };
+  const username = user.username.trim();
+  if (users.some((existing) => existing.username.toLowerCase() === username.toLowerCase())) {
+    return null;
+  }
+  const newUser = { id: uid("u"), ...user, username };
   write(KEYS.USERS, [...users, newUser]);
   return newUser;
 }
@@ -167,6 +250,91 @@ export function deleteUser(id) {
 // ---- vendors ----
 export const getVendors = () => read(KEYS.VENDORS, []);
 export const getVendorById = (id) => getVendors().find((v) => v.id === id);
+export function getPermitEligibility(vendorId, workerIds, apd, category, schedule) {
+  const issues = [];
+  const vendor = getVendorById(vendorId);
+  if (!vendor) return ["Vendor tidak ditemukan."];
+  if (!CATEGORIES.some((item) => item.value === category)) issues.push("Kategori pekerjaan tidak valid.");
+  if (vendor.status !== "Terverifikasi") issues.push("Vendor tidak berstatus Terverifikasi.");
+  const workDate = schedule?.workDate || isoDate(new Date());
+  issues.push(...getVendorReadinessIssues(vendor, workDate));
+  const validWorkDate = typeof workDate === "string" && isValid(parseISO(workDate));
+  const validThroughWorkDate = (expiry) => {
+    if (typeof expiry !== "string" || !expiry || !validWorkDate) return false;
+    const parsedExpiry = parseISO(expiry);
+    return isValid(parsedExpiry) && expiry >= workDate;
+  };
+  if (!validThroughWorkDate(vendor.bpjsExpiry)) issues.push("BPJS Ketenagakerjaan vendor tidak berlaku hingga tanggal kerja.");
+  if (!validThroughWorkDate(vendor.k3CertExpiry)) issues.push("Sertifikat K3 vendor tidak berlaku hingga tanggal kerja.");
+  if (!workerIds?.length) issues.push("Pilih minimal satu pekerja.");
+  if (workerIds && new Set(workerIds).size !== workerIds.length) issues.push("Daftar pekerja tidak boleh memuat orang yang sama lebih dari sekali.");
+  workerIds?.forEach((workerId) => {
+    const worker = getWorkerById(workerId);
+    if (!worker || worker.vendorId !== vendorId) {
+      issues.push("Pekerja yang dipilih tidak terdaftar pada vendor ini.");
+    } else if (!validThroughWorkDate(worker.sioExpiry)) {
+      issues.push(`Sertifikat/SIO ${worker.name} tidak berlaku hingga tanggal kerja.`);
+    } else {
+      issues.push(...getWorkerReadinessIssues(worker, workDate, category));
+    }
+  });
+  getAPDItemsForCategory(category).forEach(({ key, label }) => {
+    if (!apd?.[key]) issues.push(`${label} belum dikonfirmasi.`);
+  });
+  if (schedule) {
+    if (!schedule.workDate || !schedule.startTime || !schedule.endTime || schedule.startTime >= schedule.endTime) {
+      issues.push("Tanggal dan rentang jam kerja tidak valid.");
+    } else if (typeof schedule.workDate !== "string" || !isValid(parseISO(schedule.workDate))) {
+      issues.push("Tanggal kerja tidak valid.");
+    } else if (schedule.workDate < isoDate(new Date())) {
+      issues.push("Tanggal kerja tidak boleh di masa lalu.");
+    } else if (schedule.workDate === isoDate(new Date()) && schedule.endTime < format(new Date(), "HH:mm")) {
+      issues.push("Jam kerja pada tanggal ini sudah berakhir.");
+    }
+  }
+  return issues;
+}
+
+export function getWorkerReadinessIssues(worker, workDate, category) {
+  const validThrough = (expiry) => {
+    if (typeof expiry !== "string" || !expiry || typeof workDate !== "string") return false;
+    const parsedExpiry = parseISO(expiry);
+    return isValid(parsedExpiry) && expiry >= workDate;
+  };
+  const issues = [];
+  if (!worker.sioNumber?.trim()) issues.push(`Nomor sertifikat/SIO ${worker.name} belum dicatat.`);
+  if (!validThrough(worker.sioExpiry)) issues.push(`Sertifikat/SIO ${worker.name} tidak berlaku hingga tanggal kerja.`);
+  if (!validThrough(worker.inductionExpiry)) issues.push(`Induksi K3 ${worker.name} tidak berlaku hingga tanggal kerja.`);
+  if (!validThrough(worker.medicalClearanceExpiry)) issues.push(`Surat keterangan sehat ${worker.name} tidak berlaku hingga tanggal kerja.`);
+  if (category && category !== "general") {
+    const competency = worker.competencies?.[category];
+    if (!competency?.number?.trim() || !validThrough(competency.expiry)) {
+      const labels = {
+        hot_work: "pekerjaan panas",
+        height: "bekerja di ketinggian",
+        confined_space: "ruang terbatas",
+        electrical: "keselamatan kelistrikan/LOTO",
+      };
+      issues.push(`Kompetensi ${labels[category] || category} ${worker.name} belum valid hingga tanggal kerja.`);
+    }
+  }
+  return issues;
+}
+
+export function getVendorReadinessIssues(vendor, workDate) {
+  const validThrough = (expiry) => {
+    if (typeof expiry !== "string" || !expiry || typeof workDate !== "string") return false;
+    const parsedExpiry = parseISO(expiry);
+    return isValid(parsedExpiry) && expiry >= workDate;
+  };
+  const issues = [];
+  if (!vendor.bpjsNumber?.trim()) issues.push("Nomor BPJS Ketenagakerjaan vendor belum dicatat.");
+  if (!validThrough(vendor.bpjsExpiry)) issues.push("BPJS Ketenagakerjaan vendor tidak berlaku hingga tanggal kerja.");
+  if (!vendor.k3CertNumber?.trim()) issues.push("Nomor sertifikat K3 vendor belum dicatat.");
+  if (!validThrough(vendor.k3CertExpiry)) issues.push("Sertifikat K3 vendor tidak berlaku hingga tanggal kerja.");
+  return issues;
+}
+
 export function addVendor(vendor) {
   const vendors = getVendors();
   const newVendor = { id: uid("v"), status: "Terverifikasi", ...vendor };
@@ -187,6 +355,9 @@ export function addWorker(worker) {
   write(KEYS.WORKERS, [...workers, newWorker]);
   return newWorker;
 }
+export function updateWorker(id, patch) {
+  write(KEYS.WORKERS, getWorkers().map((worker) => worker.id === id ? { ...worker, ...patch } : worker));
+}
 
 // ---- permits ----
 export const getPermits = () => read(KEYS.PERMITS, []);
@@ -204,6 +375,7 @@ function nextGatePassId(permits) {
 }
 
 export function addPermit(permit) {
+  if (getPermitEligibility(permit.vendorId, permit.workerIds, permit.apd, permit.category, permit).length) return null;
   const permits = getPermits();
   const newPermit = {
     id: uid("p"), regNumber: null, gatePassId: null,
@@ -215,8 +387,13 @@ export function addPermit(permit) {
   return newPermit;
 }
 
-export function approvePermitStage(id, stage, approverName, note = "") {
+export function approvePermitStage(id, stage, approverName, approverRole, note = "") {
   const permits = getPermits();
+  const current = permits.find((p) => p.id === id);
+  const requiredStatus = stage === "supervisor" ? "pending_supervisor" : stage === "hse" ? "pending_hse" : null;
+  const requiredRole = stage === "supervisor" ? "supervisor" : stage === "hse" ? "hse_admin" : null;
+  if (!current || !requiredStatus || approverRole !== requiredRole || current.status !== requiredStatus) return null;
+  if (getPermitEligibility(current.vendorId, current.workerIds, current.apd, current.category, current).length) return null;
   const updated = permits.map((p) => {
     if (p.id !== id) return p;
     const at = new Date().toISOString();
@@ -245,8 +422,12 @@ export function approvePermitStage(id, stage, approverName, note = "") {
   return permit;
 }
 
-export function rejectPermitStage(id, stage, approverName, note) {
+export function rejectPermitStage(id, stage, approverName, approverRole, note) {
   const permits = getPermits();
+  const current = permits.find((p) => p.id === id);
+  const requiredStatus = stage === "supervisor" ? "pending_supervisor" : stage === "hse" ? "pending_hse" : null;
+  const requiredRole = stage === "supervisor" ? "supervisor" : stage === "hse" ? "hse_admin" : null;
+  if (!current || !requiredStatus || approverRole !== requiredRole || current.status !== requiredStatus || !note?.trim()) return null;
   const updated = permits.map((p) => {
     if (p.id !== id) return p;
     const at = new Date().toISOString();
@@ -265,29 +446,47 @@ export function rejectPermitStage(id, stage, approverName, note) {
 // ---- gate logs ----
 export const getGateLogs = () => read(KEYS.GATELOGS, []);
 export function findPermitByRegOrGatePass(query) {
-  const q = query.trim().toUpperCase();
+  let q = query.trim().toUpperCase();
+  try {
+    const decoded = JSON.parse(query);
+    q = String(decoded.gatePass || decoded.reg || query).trim().toUpperCase();
+  } catch {
+    // A keyboard-wedge QR scanner may also enter the plain-text gate-pass number.
+  }
   if (!q) return null;
   return getPermits().find(
     (p) => (p.regNumber && p.regNumber.toUpperCase() === q) || (p.gatePassId && p.gatePassId.toUpperCase() === q)
   ) || null;
 }
 export function checkInWorker(permitId, workerId, officerName) {
+  const permit = getPermitById(permitId);
+  if (!permit || permit.status !== "approved" || !permit.workerIds.includes(workerId)) return { ok: false, error: "Izin tidak valid atau pekerja tidak terdaftar." };
+  const now = new Date();
+  if (permit.workDate !== isoDate(now)) return { ok: false, error: "Check-in hanya dapat dilakukan pada tanggal kerja yang tertera di izin." };
+  const nowTime = format(now, "HH:mm");
+  if (nowTime < permit.startTime || nowTime > permit.endTime) return { ok: false, error: "Di luar jam kerja yang tercantum pada izin." };
   const logs = getGateLogs();
+  const existing = logs.find((g) => g.permitId === permitId && g.workerId === workerId);
+  if (!existing || existing.checkInAt) return { ok: false, error: "Pekerja sudah check-in atau tidak memiliki catatan gate pass." };
   const updated = logs.map((g) =>
     g.permitId === permitId && g.workerId === workerId
       ? { ...g, checkInAt: new Date().toISOString(), officerIn: officerName }
       : g
   );
   write(KEYS.GATELOGS, updated);
+  return { ok: true };
 }
 export function checkOutWorker(permitId, workerId, officerName) {
   const logs = getGateLogs();
+  const existing = logs.find((g) => g.permitId === permitId && g.workerId === workerId);
+  if (!existing?.checkInAt || existing.checkOutAt) return { ok: false, error: "Check-in belum tercatat atau pekerja sudah check-out." };
   const updated = logs.map((g) =>
     g.permitId === permitId && g.workerId === workerId
       ? { ...g, checkOutAt: new Date().toISOString(), officerOut: officerName }
       : g
   );
   write(KEYS.GATELOGS, updated);
+  return { ok: true };
 }
 
 // ---- settings ----

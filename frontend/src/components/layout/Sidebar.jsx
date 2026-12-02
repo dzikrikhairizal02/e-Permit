@@ -1,13 +1,15 @@
 import { NavLink } from "react-router-dom";
-import { LayoutDashboard, Building2, FileCheck2, ShieldCheck, Settings as SettingsIcon, HardHat, X } from "lucide-react";
+import { LayoutDashboard, Building2, FileCheck2, ShieldCheck, Settings as SettingsIcon, HardHat, X, History } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
+import { STORAGE_MODE } from "@/lib/backendApi";
 
 const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["hse_admin", "supervisor", "vendor_admin", "security"] },
   { to: "/vendors", label: "Vendor & Pekerja", icon: Building2, roles: ["hse_admin", "supervisor", "vendor_admin"] },
   { to: "/permits", label: "e-Permit to Work", icon: FileCheck2, roles: ["hse_admin", "supervisor", "vendor_admin", "security"] },
   { to: "/security", label: "Pos Sekuriti", icon: ShieldCheck, roles: ["hse_admin", "security"] },
+  { to: "/audit", label: "Audit Trail", icon: History, roles: ["hse_admin"] },
   { to: "/settings", label: "Pengaturan", icon: SettingsIcon, roles: ["hse_admin"] },
 ];
 
@@ -71,7 +73,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen }) {
         </nav>
 
         <div className="border-t border-white/10 px-5 py-4 text-[11px] text-white/40">
-          Demo lokal &middot; Data tersimpan di browser (localStorage)
+          {STORAGE_MODE === "backend" ? "Mode Backend · MongoDB" : "Mode Lokal · localStorage"}
         </div>
       </aside>
     </>

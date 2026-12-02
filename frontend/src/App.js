@@ -1,10 +1,13 @@
+import { useEffect } from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import AppLayout from "@/components/layout/AppLayout";
 import { initStorage } from "@/lib/storage";
+import { STORAGE_MODE } from "@/lib/backendApi";
 import Login from "@/pages/Login";
 import Dashboard from "@/pages/Dashboard";
 import Vendors from "@/pages/Vendors";
@@ -14,8 +17,9 @@ import PermitDetail from "@/pages/PermitDetail";
 import PermitPrint from "@/pages/PermitPrint";
 import Security from "@/pages/Security";
 import Settings from "@/pages/Settings";
+import AuditLog from "@/pages/AuditLog";
 
-initStorage();
+if (STORAGE_MODE === "local") initStorage();
 
 function RoleHomeRedirect() {
   const { user } = useAuth();
@@ -24,6 +28,12 @@ function RoleHomeRedirect() {
 }
 
 function App() {
+  useEffect(() => {
+    const handleBackendError = (event) => toast.error(`Gagal menyimpan ke backend: ${event.detail}`);
+    window.addEventListener("backend-save-error", handleBackendError);
+    return () => window.removeEventListener("backend-save-error", handleBackendError);
+  }, []);
+
   return (
     <AuthProvider>
       <BrowserRouter>
@@ -78,6 +88,14 @@ function App() {
               element={
                 <ProtectedRoute roles={["hse_admin"]}>
                   <Settings />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/audit"
+              element={
+                <ProtectedRoute roles={["hse_admin"]}>
+                  <AuditLog />
                 </ProtectedRoute>
               }
             />

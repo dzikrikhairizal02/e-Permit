@@ -4,15 +4,18 @@ import { format } from "date-fns";
 import { id as idLocale } from "date-fns/locale";
 import { Printer, ArrowLeft, HardHat, CheckCircle2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/context/AuthContext";
 import { getPermitById, getVendorById, getWorkerById, getSettings } from "@/lib/storage";
 import { CATEGORY_LABELS, getAPDItemsForCategory } from "@/lib/permitConfig";
 
 export default function PermitPrint() {
   const { id } = useParams();
+  const { user } = useAuth();
   const permit = getPermitById(id);
   const settings = getSettings();
 
-  if (!permit) return <p className="p-8 text-sm text-slate-500">Izin kerja tidak ditemukan.</p>;
+  if (!permit || permit.status !== "approved") return <p className="p-8 text-sm text-slate-500">Izin kerja tidak ditemukan atau belum disetujui.</p>;
+  if (user.role === "vendor_admin" && permit.vendorId !== user.vendorId) return <p className="p-8 text-sm text-slate-500">Izin kerja tidak ditemukan.</p>;
 
   const vendor = getVendorById(permit.vendorId);
   const workerNames = permit.workerIds.map((wid) => getWorkerById(wid)?.name).filter(Boolean);
@@ -33,6 +36,7 @@ export default function PermitPrint() {
             <div>
               <p className="font-heading text-lg font-bold text-[#102a4c]">{settings.companyName}</p>
               <p className="text-xs text-slate-500">{settings.companyAddress}</p>
+              <p className="text-xs text-slate-500">Tel. {settings.companyPhone}</p>
               <p className="text-xs text-slate-500">{settings.letterheadSubtitle}</p>
             </div>
           </div>
